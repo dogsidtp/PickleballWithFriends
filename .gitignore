@@ -1,0 +1,62 @@
+# Unity generated folders
+/PickleballUnity/[Ll]ibrary/
+/PickleballUnity/[Tt]emp/
+/PickleballUnity/[Oo]bj/
+/PickleballUnity/[Bb]uild/
+/PickleballUnity/[Bb]uilds/
+/PickleballUnity/[Ll]ogs/
+/PickleballUnity/[Uu]ser[Ss]ettings/
+/PickleballUnity/[Mm]emory[Cc]aptures/
+/PickleballUnity/[Rr]ecordings/
+
+# Unity build output folder at repo root
+/Builds/
+
+# Unity generated IDE & build artifacts
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+sysinfo.txt
+*.apk
+*.aab
+*.unitypackage
+*.app
+crashlytics-build.properties
+.vs/
+
+# Python virtual environment & caches
+/.mocap/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# MotionCapture temporary test output
+/MotionCapture/test-output/
+
+# Blender auto-backups
+*.blend1
+*.blend2
+
+# Log files
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
