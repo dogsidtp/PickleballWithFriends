@@ -74,12 +74,12 @@ namespace PickleballGame.Feel
             float aspect=Mathf.Max(.3f,(float)left.pixelWidth/Mathf.Max(1,left.pixelHeight));
             float angle=Mathf.Max(41.5f,2*Mathf.Atan(.334f/aspect)*Mathf.Rad2Deg);
             bool replay=rules.Replay && rules.Replay.Playing;
-            Frame(left,1,a,offsets.x,angle,aspect,kick,replay);
-            Frame(right,-1,b,offsets.y,angle,aspect,kick,replay);
+            Frame(left,1,a,offsets.x,angle,aspect,kick,replay,push);
+            Frame(right,-1,b,offsets.y,angle,aspect,kick,replay,push);
             return true;
         }
 
-        void Frame(Camera cam,int sign,Vector3 player,float x,float angle,float aspect,Vector3 kick,bool replay)
+        internal static void Frame(Camera cam,int sign,Vector3 player,float x,float angle,float aspect,Vector3 kick,bool replay,float push)
         {
             cam.fieldOfView=angle;
             float depth=16.6f-2.15f*push;

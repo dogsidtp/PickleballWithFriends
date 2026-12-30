@@ -1,6 +1,6 @@
 ## Bản Serve 3D
 
-Bản này thay riêng serve.json bằng chuyển động từ MP4 Ben Johns do người dùng cung cấp. Tệp lưu ở MotionCapture/Johns/serve.json. Bản tổng hợp trước đó vẫn nằm trong defaults/serve.json. Công cụ ImportMotion.cmd bây giờ cập nhật bản chính Builds/PickleballMatchpoint.exe, bản Serve 3D và dự án Unity, giữ nguyên bản MatchpointCapture đã build.
+Bản này thay riêng serve.json bằng chuyển động từ MP4 Ben Johns do người dùng cung cấp. Tệp lưu ở MotionCapture/Johns/serve.json. Bản tổng hợp trước đó vẫn nằm trong defaults/serve.json. Công cụ ImportMotion.cmd bây giờ cập nhật dự án Unity và bản game chính Builds/MatchpointStrokes/PickleballMatchpoint.exe.
 
 Nguồn 1920 × 1080, 30 FPS. Khung 1522 ứng với khoảng 50,73 giây. Các khung trong keyframes.npy đã loại đoạn dừng hình của video phân tích. extract_serve.py nhận đường dẫn video làm đối số, lấy vùng ảnh của người giao và ghi 52 mẫu trong serve_source.npz. Chạy fit_serve.py để chuyển sang 30 mẫu có điểm chạm tại mẫu số 15, đánh số từ 0. Các đường cong vai, tay và trọng tâm được hiệu chỉnh theo bộ xương game. Độ sâu là ước lượng từ một góc máy. Vợt và điểm chạm do IK điều chỉnh.
 # Matchpoint Capture
@@ -11,13 +11,12 @@ Mở ImportMotion.cmd trong thư mục Game để nhập một cú đánh. Dữ 
 2. Dùng thanh trượt và phím mũi tên để tìm khung vợt chạm bóng.
 3. Chọn serve (giao bóng), forehand (thuận tay), backhand (trái tay), dink, volley, smash, slice hoặc lob. Chỉ chọn Lật ngang khi hình đã bị phản chiếu.
 4. Với video tốc độ thật, chọn 1. Với bản quay chậm 0,25× chọn 4. Đoạn chậm phải giữ cùng tốc độ suốt cửa sổ phân tích.
-5. Nhấn nút trích chuyển động rồi chờ thông báo. Mở lại bản MatchpointServe3D.
+5. Nhấn nút trích chuyển động rồi chờ thông báo. Mở lại Builds/MatchpointStrokes/PickleballMatchpoint.exe.
 
-Công cụ thay một loại cú đánh mỗi lần, sao lưu dữ liệu cũ ở MotionCapture/backup. Muốn khôi phục chuyển động mặc định, sao chép các tệp tương ứng từ MotionCapture/defaults vào cả ba thư mục bên dưới. Với loại chưa có mẫu mặc định, chuyển tệp tùy chỉnh ra ngoài thư mục để dùng lại IK.
+Công cụ thay một loại cú đánh mỗi lần, sao lưu dữ liệu cũ ở MotionCapture/backup. Muốn khôi phục chuyển động mặc định, sao chép các tệp tương ứng từ MotionCapture/defaults vào cả hai thư mục bên dưới. Với loại chưa có mẫu mặc định, chuyển tệp tùy chỉnh ra ngoài thư mục để dùng lại IK.
 
 - PickleballUnity/Assets/StreamingAssets/Mocap
-- Builds/PickleballMatchpoint_Data/StreamingAssets/Mocap
-- Builds/MatchpointServe3D/PickleballMatchpoint_Data/StreamingAssets/Mocap
+- Builds/MatchpointStrokes/PickleballMatchpoint_Data/StreamingAssets/Mocap
 
 ## Dữ liệu và giới hạn
 

@@ -81,8 +81,12 @@ namespace PickleballGame.Gameplay
             Oval(hip,Pos(hip),.168f,.123f,.123f,Ink);
             // Taper the waist into a broad shoulder yoke. Two narrow hem bands.
             Begin();
-            void Shirt(float y,float width,float depth,float z,int mat,float weight)=>
-                Ring(hip,new Vector3(0,y,z),up,width,depth,mat,chest,weight,mat==Jersey);
+            void Shirt(float y,float width,float depth,float z,int mat,float weight)
+            {
+                bool lower=weight<.5f;
+                Ring(lower?hip:"Spine",new Vector3(0,y,z),up,width,depth,mat,
+                    lower?"Spine":chest,lower?weight*2:weight*2-1,mat==Jersey);
+            }
             Shirt(.794f,.151f,.112f,0,Ink,0);
             Shirt(.82f,.173f,.13f,0,Ink,0);
             Shirt(.836f,.172f,.13f,0,Trim,0);
@@ -152,7 +156,7 @@ namespace PickleballGame.Gameplay
             void Joint(string a,string b,string c,float radius)
             {
                 var axis=(Pos(c)-Pos(a)).normalized;
-                Ring(a,Pos(b),axis,radius,radius,Skin,b,.5f);
+                Ring(ids.ContainsKey(b+"_Bend") ? b+"_Bend" : b,Pos(b),axis,radius,radius,Skin);
             }
             Begin();
             Segment(thigh,shin,-.13f,.06f,Ink);

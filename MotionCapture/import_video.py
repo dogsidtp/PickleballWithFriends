@@ -10,8 +10,7 @@ import cv2
 from PIL import Image, ImageTk
 from capture import KINDS, DEFAULT, HERE, capture, save
 
-BUILT=HERE.parent/"Builds/MatchpointServe3D/PickleballMatchpoint_Data/StreamingAssets/Mocap"
-MAIN=HERE.parent/"Builds/PickleballMatchpoint_Data/StreamingAssets/Mocap"
+MAIN=HERE.parent/"Builds/MatchpointStrokes/PickleballMatchpoint_Data/StreamingAssets/Mocap"
 root=tk.Tk()
 root.title("Matchpoint • Motion Capture")
 path=filedialog.askopenfilename(title="Chọn video toàn thân",filetypes=[("Video","*.mp4 *.mov *.avi *.mkv *.webm"),("Tất cả","*")])
@@ -59,7 +58,7 @@ q=Queue()
 def work(args):
     try:
         data=capture(args)
-        for dest in [DEFAULT,BUILT,MAIN]:
+        for dest in [DEFAULT,MAIN]:
             if not dest.is_dir(): continue
             file=dest/(args.shot+".json")
             old=HERE/"backup"/args.shot
@@ -67,7 +66,7 @@ def work(args):
                 old.mkdir(exist_ok=True,parents=True)
                 shutil.copyfile(file,old/(str(file.stat().st_mtime_ns)+".json"))
             save(dest,args.shot,data,1,True)
-        q.put("Đã lưu "+args.shot+". Mở lại Builds/PickleballMatchpoint.exe để áp dụng.")
+        q.put("Đã lưu "+args.shot+". Mở lại Builds/MatchpointStrokes/PickleballMatchpoint.exe để áp dụng.")
     except Exception as exc:
         q.put("Không lưu được. "+str(exc))
 def poll():

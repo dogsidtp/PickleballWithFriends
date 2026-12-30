@@ -45,6 +45,21 @@ namespace PickleballGame.Gameplay
         public float ReturnETA => BouncesOnCurrentSide == 0 ? TimeToLanding + RiseTime : RiseTime - sinceBounce;
 
         public int LastBounceSide { get; private set; } = -1;
+#if UNITY_EDITOR
+        // Deterministic, post-bounce segment for the editor drive matrix.
+        public void SampleDrive(int receiver,Vector3 point,Vector3 velocity,bool volley=false,float? returnEta=null)
+        {
+            IsInPlay=true;
+            CurrentShot=returnEta.HasValue?ShotType.Serve:ShotType.Drive;
+            sinceBounce=RiseTime-returnEta.GetValueOrDefault();
+            Special=Technique.None;
+            BouncesOnCurrentSide=volley?0:1;
+            LastHitterIndex=1-receiver;
+            TimeToLanding=1;
+            transform.position=point;
+            Velocity=velocity;
+        }
+#endif
 
         [SerializeField] private TrailRenderer trail;
         [SerializeField] private PickleballRulesManager rules;

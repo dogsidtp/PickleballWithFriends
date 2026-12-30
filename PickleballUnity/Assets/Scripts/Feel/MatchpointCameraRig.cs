@@ -48,6 +48,13 @@ namespace PickleballGame.Feel
         }
 
         public Vector3 Eye => BasePosition + new Vector3(0,.18f,-1.25f);
+#if UNITY_EDITOR
+        public static void FrameDrive(Camera cam,int side,Vector3 player,float x)
+        {
+            LocalSplitView.Frame(cam,side,player,x,41.5f,8f/9,Vector3.zero,false,
+                Mathf.InverseLerp(6.3f,2.8f,Mathf.Abs(player.z)));
+        }
+#endif
         public Vector3 Focus => BaseLookAt - Vector3.up*.38f;
         private Vector3 framing, rate;
         private float phase;

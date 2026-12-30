@@ -50,6 +50,7 @@ namespace PickleballGame.Gameplay
 
         public void BindMotion()
         {
+            if(motion!=null) return;
             motion = CourtMotion.Bind(transform, paddleSocket);
             if (motion != null && animator != null)
             {
@@ -70,6 +71,24 @@ namespace PickleballGame.Gameplay
         }
 
         private void LateUpdate() => PoseAt(Time.deltaTime);
+#if UNITY_EDITOR
+        public void SampleDrive(float dt, Vector3 velocity, float t, bool late)
+        {
+            if(t==0) motion.Strike(ball.transform.position, ShotType.Drive,false,false);
+            motion.Pose(dt,velocity,t<0 ? ball : null,PlayerIndex,late?0:1,false,
+                late ? ShotType.None : ShotType.Drive,0,false);
+        }
+        public bool IsSupport(int i)=>motion.IsSupport(i);
+        public void SampleStroke(float dt,float t,ShotType shot,Technique style,bool volley,bool smash,bool returning)
+        {
+            bool serve=shot==ShotType.Serve && t<0;
+            float progress=Mathf.Clamp01(1+t/ServeDuration);
+            if(t==0) motion.Strike(ball.transform.position,shot,volley,smash,returning,style);
+            motion.Pose(dt,Vector3.zero,t<0 && !serve?ball:null,PlayerIndex,1,serve,
+                t<0?shot:ShotType.None,progress,returning,t<0?style:Technique.None);
+            if(serve) ball.transform.position=motion.ServeBall(progress);
+        }
+#endif
 
         public void PoseAt(float elapsed)
         {
@@ -330,6 +349,12 @@ namespace PickleballGame.Gameplay
                             float lateral = p.x - transform.position.x;
                             p.x -= Mathf.Clamp(lateral, -.28f, .28f);
                         }
+                        if(!receiving && technique==Technique.None)
+                        {
+                            // Leave space beside the hip for the stroke.
+                            float space=ChargingShot==ShotType.Drive ? .48f : .34f;
+                            p.x-=Mathf.Clamp(p.x-transform.position.x,-space,space);
+                        }
                         if(technique!=Technique.None)
                         {
                             float gap=p.x-transform.position.x;
@@ -571,7 +596,7 @@ namespace PickleballGame.Gameplay
                 if(technique==Technique.Block) power01=Mathf.Clamp01(ball.Velocity.magnitude/20);
                 LastTimingLabel=technique.Label();
             }
-            motion?.Strike(bp, actualShot, isVolley, isSmash, returnStroke,technique);
+            motion?.Strike(start, actualShot, isVolley, isSmash, returnStroke,technique);
             Preparing=Technique.None;
             ball.LaunchToTarget(start, target, actualShot, PlayerIndex, power01, accuracyError,technique);
             _swingCooldown = 0.26f;

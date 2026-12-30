@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matchpoint · Kỹ thuật đánh bóng</title>
+<style>
+*{box-sizing:border-box}body{background:#071723;color:#f5fafb;font:16px/1.5 system-ui,sans-serif;margin:0}main{max-width:1040px;width:94%;margin:3vh auto}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.04em;margin:.15em 0 .45em}small{letter-spacing:.2em;color:#c3f978;font-weight:bold}
+nav,header,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap}nav{padding:12px 0 16px}
+button,select{background:#17374a;color:#f8fbff;font:inherit;border:1px solid #39596b;border-radius:9px;padding:8px 12px;cursor:pointer}button:hover,select:hover{border-color:#bdfb77}
+button[aria-pressed=true],#play{background:#c3f978;color:#12250a;font-weight:650}
+label,p,aside{font-size:14px;color:#b9cfd9}label{flex:1}select{width:100%;display:block;margin-top:5px}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:15px 0}
+article{background:#102a39;border-radius:15px;overflow:hidden}article select{font-size:19px;font-weight:650;border:none;background:#102a39;padding:8px 14px 12px}
+canvas{display:block;width:100%;height:auto}article p{min-height:3.2em;margin:.7em 1em;color:#e2ecf1}
+output{min-width:90px;color:#c3f978;text-align:right;font-variant-numeric:tabular-nums}input{flex:1;min-width:136px;accent-color:#c3f978}aside{margin-top:18px}
+#play{min-width:106px}#error{color:#ffba98}button,select{max-width:100%}@media(max-width:620px){section{gap:6px}article p{font-size:12px;margin:.65em}article select{font-size:14px;padding:8px}label{flex-basis:45%}button{font-size:13px;padding:7px}}
+</style>
+<main><small>MATCHPOINT &nbsp; / &nbsp; 04</small><h1>Nhìn đường vợt, phân biệt cú đánh</h1>
+<header id="pairs"></header>
+<nav>
+<label>Nhân vật<select id="player"><option value="1">P1 · Đỏ</option><option value="2">P2 · Xanh</option></select></label>
+<label>Bên đánh<select id="hand"><option>Forehand</option><option>Backhand</option></select></label>
+<label>Góc nhìn<select id="angle"><option>Trong trận</option><option selected>Chính diện</option><option>Ngang</option></select></label>
+<label>Tốc độ<select id="speed"><option value=".25" selected>0,25×</option><option value=".5">0,5×</option><option value="1">1×</option></select></label>
+</nav>
+<section>
+<article><select id="a" aria-label="Kỹ thuật bên trái"></select><canvas width="272" height="240"></canvas><p></p></article>
+<article><select id="b" aria-label="Kỹ thuật bên phải"></select><canvas width="272" height="240"></canvas><p></p></article>
+</section>
+<footer><button id="play">Tạm dừng</button><button id="before">Lấy đà</button><button id="hit">Chạm bóng</button><button id="after">Vung theo</button>
+<input type="range" min="0" max="35" step="1" id="scrub" aria-label="Khung hình"><output id="time"></output></footer>
+<div id="error" role="alert"></div>
+<aside>Chọn tên kỹ thuật ở mỗi ô để so sánh bất kỳ hai cú đánh nào. Dùng ← và → để xem từng khung hình. Hai bên cùng chạm bóng ở mốc 0 giây. Giao bóng và smash luôn dùng tay thuận. Các đoạn quay trong Unity dùng bóng mô phỏng để quan sát động tác, không dùng để đánh giá quỹ đạo sau khi đánh.</aside></main>
+<script>
+const data={
+ Block:['Block','Đưa mặt vợt ra đón rồi thu nhẹ về ngực để giảm lực.'],
+ Volley:['Volley','Đẩy thẳng ra trước bằng một cú ngắn, đầu vợt giữ ngang.'],
+ Reset:['Reset','Hạ gối sâu, nhường tay rồi ngửa mặt vợt nâng bóng.'],
+ SpeedUp:['Speed-up','Hạ đầu vợt rồi bật nhanh chéo qua người.'],
+ Dink:['Dink','Giữ cổ tay ổn định, nâng bóng nhẹ bằng vai, kết thúc cùng bên.'],
+ Drop:['Third-shot drop','Đưa vợt ra sau hông rồi đưa dài về trước, nâng cao hơn dink.'],
+ Drive:['Drive','Xoay hông, vung xuyên qua bóng rồi kết thúc qua vai đối diện.'],
+ Topspin:['Topspin','Hạ đầu vợt sâu, quét lên dốc và cuộn qua vai.'],
+ Slice:['Slice','Lấy đà cao, mở mặt vợt và cắt xuống thấp.'],
+ Lob:['Lob','Duỗi gối, nâng vợt lên cao cùng bên với mặt vợt ngửa.'],
+ Serve:['Giao bóng','Tay trái thả bóng, tay phải vung từ dưới hông lên vai.'],
+ Return:['Trả giao','Thu gọn đà, đón bóng sau nảy và chuyển trọng tâm về trước.'],
+ Smash:['Smash','Tay trái định hướng, tay phải vươn qua đầu và đánh xuống chéo.'],
+ Erne:['Erne','Trụ ngoài biên sát lưới, nghiêng vào sân và chặn chéo xuống.'],
+ ATP:['ATP','Hạ thấp thân ngoài biên, quét ngang và đưa vợt về hướng cột lưới.']
+}
+const get=id=>document.getElementById(id),selects=[get('a'),get('b')],cards=document.querySelectorAll('article'),images=[new Image(),new Image()]
+const keys={
+ Drive:['F','Num 1','Sau khi bóng nảy'],Return:['F','Num 1','Đỡ giao sau lần nảy đầu'],
+ Serve:['Space','Enter','Khi đến lượt giao'],Lob:['T','Num 0',''],Slice:['R','Num 3',''],
+ Dink:['G','Num 2',''],Block:['Z','Num 7','Đón trước nảy sau hai cú đầu'],
+ Reset:['E','Num 5','Sau cú thứ ba'],Drop:['E','Num 5','Cú thứ ba, sau nảy'],
+ SpeedUp:['X','Num 6','Cách lưới tối đa 3,8 m'],Topspin:['Q','Num 4',''],
+ Volley:['F','Num 1','Đón trước nảy ngoài bếp, sau hai cú đầu'],
+ Smash:['F','Num 1','Bóng cao từ 1,68 m, cách lưới tối đa 4 m'],
+ Erne:['C','Num 8','Trụ ngoài biên ngang vùng bếp, đón trước nảy'],
+ ATP:['C','Num 8','Ngoài biên, sau nảy, có đường vòng cột']
+}
+const pairs=[['Block','Volley'],['Reset','SpeedUp'],['Dink','Drop'],['Drive','Topspin'],['Slice','Lob'],['Serve','Return'],['Smash','Erne'],['Erne','ATP']]
+for(let sel of selects){for(let key in data) sel.add(new Option(data[key][0],key));sel.onchange=load}
+let tick=0,running=true,prev=performance.now()
+const buttons=pairs.map(([a,b])=>{
+ let el=document.createElement('button');el.textContent=data[a][0]+' / '+data[b][0]
+ el.onclick=()=>{get('a').value=a;get('b').value=b;load()}
+ get('pairs').append(el);return el
+})
+function load(){
+ get('error').textContent=''
+ buttons.forEach((el,i)=>el.setAttribute('aria-pressed',pairs[i].every((k,j)=>k===selects[j].value)))
+ images.forEach((img,i)=>{
+  const key=selects[i].value, hand=get('hand').selectedIndex&&!['Serve','Smash'].includes(key)?'BH':'FH'
+  const hint=cards[i].querySelector('p'),shortcut=keys[key],info=document.createElement('span')
+  hint.textContent=data[key][1]
+  info.style.cssText='display:inline-block;color:#c3f978;font-weight:600;margin-top:8px'
+  info.textContent=shortcut[Number(get('player').value)-1]+(shortcut[2]?' · '+shortcut[2]:'')
+  hint.append(document.createElement('br'),info)
+  img.onerror=()=>get('error').textContent='Thiếu ảnh trong Reviews/StrokeReview. Hãy mở tệp từ thư mục dự án.'
+  img.src='Reviews/StrokeReview/p'+get('player').value+'_'+key+'_'+hand+'_'+get('angle').selectedIndex+'.jpg'
+ })
+}
+for(const id of ['angle','player','hand'])get(id).onchange=load
+function seek(n){tick=(n+36)%36;running=false;get('play').textContent='Phát'}
+get('scrub').oninput=e=>seek(+e.target.value)
+get('play').onclick=()=>{running=!running;get('play').textContent=running?'Tạm dừng':'Phát'}
+get('before').onclick=()=>seek(14);get('hit').onclick=()=>seek(18);get('after').onclick=()=>seek(22)
+document.onkeydown=e=>{
+ if(e.target.matches('select,input'))return
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();seek(Math.floor(tick)+(e.key==='ArrowRight'?1:-1))}
+}
+function frame(now){
+ if(running)tick=(tick+Math.min(100,now-prev)*.03*Number(get('speed').value))%36
+ prev=now
+ const n=Math.floor(tick)
+ get('scrub').value=n;get('time').textContent=((n-18)/30).toFixed(3)+' s'
+ images.forEach((img,i)=>{if(img.complete&&img.naturalWidth)cards[i].querySelector('canvas').getContext('2d').drawImage(img,n%6*272,Math.floor(n/6)*240,272,240,0,0,272,240)})
+ requestAnimationFrame(frame)
+}
+buttons[0].click();requestAnimationFrame(frame)
+</script></html>

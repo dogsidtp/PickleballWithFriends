@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matchpoint • Drive</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a1925;color:#f8fafc;font:16px system-ui,sans-serif}
+main{width:min(940px,94vw);margin:4vh auto}header,.controls,.timeline{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:clamp(22px,4vw,36px);letter-spacing:-.04em;margin:0 0 12px}
+small,output,a{color:#bcf56c}small{letter-spacing:.17em;font-weight:700}label,p{color:#b8cdd9;font-size:14px}
+.controls{margin:12px 0 22px}label{flex:1}button,select{border:1px solid #416072;color:white;background:#183344;border-radius:9px;padding:10px;font:inherit;cursor:pointer}
+select{display:block;width:100%;margin-top:6px}button:hover,select:hover{border-color:#bcf56c}
+section{display:grid;grid-template-columns:1fr 1fr;gap:12px}figure{margin:0;background:#163043;overflow:hidden;border-radius:14px}
+figcaption{padding:10px 16px;font-weight:650}canvas{display:block;width:100%;height:auto}input{flex:1;min-width:120px;accent-color:#bcf56c}
+.timeline{margin:18px 0}#play{background:#bcf56c;color:#102132;min-width:100px;font-weight:bold}output{min-width:88px;text-align:right;font-variant-numeric:tabular-nums}p{line-height:1.6}
+</style>
+<main><header><div><small>MATCHPOINT &nbsp; / &nbsp; 01–03</small><h1>So sánh hai cú drive</h1></div><output id="phase"></output></header>
+<div class="controls">
+<label>Nhân vật<select id="player"><option value="1">P1 · Đỏ</option><option value="2">P2 · Xanh</option></select></label>
+<label>Độ cao bóng<select id="height"><option>Thấp</option><option selected>Ngang hông</option><option>Ngang ngực</option></select></label>
+<label>Di chuyển<select id="move"><option>Đứng</option><option>Chạy ngang</option><option selected>Phanh</option></select></label>
+<label>Góc nhìn<select id="view"><option>Trong trận</option><option>Chính diện</option><option>Nhìn ngang</option></select></label>
+<label>Mô phỏng<select id="fps"><option>30</option><option selected>60</option><option>120</option></select></label>
+<label>Tốc độ<select id="speed"><option value=".25" selected>0,25×</option><option value=".5">0,5×</option><option value="1">1×</option></select></label></div>
+<section><figure><figcaption>Forehand</figcaption><canvas width="272" height="240"></canvas></figure>
+<figure><figcaption>Backhand</figcaption><canvas width="272" height="240"></canvas></figure></section>
+<div class="timeline"><button id="play">Tạm dừng</button><button id="hit">Chạm bóng</button>
+<input id="scrub" aria-label="Khung hình" type="range" min="0" max="35" value="0"><output id="clock"></output></div>
+<p id="note"></p>
+<p>Ảnh phát ở 30 khung hình/giây từ bản mô phỏng đã chọn. Hai cú đánh đồng bộ theo thời điểm chạm bóng. Dùng ← và → để xem từng khung hình. Góc trong trận được cắt cận từ camera chia màn hình. Hai góc bổ sung dùng tình huống phanh ở bóng ngang hông. Bóng trong bài thử đi theo quỹ đạo mô phỏng cố định.</p>
+</main>
+<script>
+const el=id=>document.getElementById(id), panels=[...document.querySelectorAll('canvas')], shots=[new Image(),new Image()]
+let tick=0,running=true,then=performance.now()
+const idx=id=>el(id).selectedIndex
+function load(){
+ if(idx('view')) {el('height').selectedIndex=1;el('move').selectedIndex=2}
+ el('note').textContent=''
+ shots.forEach((img,i)=>{
+  img.onerror=()=>el('note').textContent='Không tìm thấy ảnh. Hãy giữ thư mục Reviews/DriveReview/after cạnh file xem thử theo cấu trúc dự án.'
+  img.src='Reviews/DriveReview/after/p'+el('player').value+'_'+(i?'BH':'FH')+'_'+idx('height')+'_'+idx('move')+'_'+el('fps').value+'_'+idx('view')+'.jpg'
+ })
+ tick=0
+}
+for(const name of ['player','height','move','view','fps']) el(name).onchange=()=>{
+ if(name==='height'||name==='move') el('view').selectedIndex=0
+ load()
+}
+function seek(n){running=false;tick=(n+36)%36;el('play').textContent='Phát'}
+el('scrub').oninput=e=>seek(+e.target.value)
+el('hit').onclick=()=>seek(18)
+el('play').onclick=()=>{running=!running;el('play').textContent=running?'Tạm dừng':'Phát'}
+document.onkeydown=e=>{
+ if(e.target.matches('select,input'))return
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();seek(Math.floor(tick)+(e.key==='ArrowRight'?1:-1))}
+}
+function frame(now){
+ if(running)tick=(tick+Math.min(100,now-then)*.03*Number(el('speed').value))%36
+ then=now
+ let n=Math.floor(tick)
+ el('scrub').value=n
+ el('clock').textContent=((n-18)/30).toFixed(3)+' s'
+ el('phase').textContent=n<4?'Chuẩn bị':n<13?'Lấy đà':n<18?'Vung vợt':n===18?'Chạm bóng':n<26?'Vung theo':'Hồi vị'
+ shots.forEach((img,i)=>{if(img.complete&&img.naturalWidth)panels[i].getContext('2d').drawImage(img,n%6*272,Math.floor(n/6)*240,272,240,0,0,272,240)})
+ requestAnimationFrame(frame)
+}
+load(); requestAnimationFrame(frame)
+</script></html>

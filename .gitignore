@@ -11,6 +11,8 @@
 
 # Unity build output folder at repo root
 /Builds/
+/Reviews/
+/AthleteBackup/PreviousBuilds.zip
 
 # Unity generated IDE & build artifacts
 *.csproj

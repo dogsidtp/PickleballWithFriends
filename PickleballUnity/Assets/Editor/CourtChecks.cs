@@ -273,9 +273,18 @@ public static class CourtChecks
     public static void Build()
     {
         Review();
-        EditorSceneManager.OpenScene("Assets/Scenes/MainPickleball.unity");
-        var report=BuildPipeline.BuildPlayer(new[]{"Assets/Scenes/MainPickleball.unity"},
-            "../Builds/MatchpointSplit/PickleballMatchpoint.exe",BuildTarget.StandaloneWindows64,BuildOptions.None);
+        BuildWindows();
+    }
+
+    public const string WindowsPlayer="../Builds/MatchpointStrokes/PickleballMatchpoint.exe";
+
+    [MenuItem("Matchpoint/Build Windows")]
+    public static void BuildWindows()
+    {
+        const string scene="Assets/Scenes/MainPickleball.unity";
+        if(!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+        var report=BuildPipeline.BuildPlayer(new[]{scene},WindowsPlayer,
+            BuildTarget.StandaloneWindows64,BuildOptions.None);
         Debug.Log($"MATCHPOINT BUILD {report.summary.result} errors={report.summary.totalErrors}");
         if(report.summary.result!=BuildResult.Succeeded) throw new System.Exception(report.summary.result.ToString());
     }

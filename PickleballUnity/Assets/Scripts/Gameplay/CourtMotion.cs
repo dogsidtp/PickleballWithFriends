@@ -5,17 +5,21 @@ using PickleballGame.Core;
 namespace PickleballGame.Gameplay
 {
     // Generic FBX rig. Rebuild each pose from bind space so rotation errors never accumulate.
-    internal sealed class CourtMotion
+    internal sealed partial class CourtMotion
     {
         readonly ShotCapture captures = new ShotCapture();
-        float capturedWidth, windup;
+        float side=1, roll, guide, clock;
         readonly Transform root, hips, chest, head, paddle;
         readonly Transform[] limbs;
         readonly Quaternion[] bind;
+        readonly Transform[] hinges=new Transform[4];
         readonly Vector3 restHip;
         readonly Vector3[] feet = new Vector3[2];
-        Vector3 from, to, lean, contact, focus, wrist;
+        Vector3 from, lean, contact, focus, wrist;
         Quaternion paddleFace;
+        Quaternion transitionFace;
+        Vector3 transitionBlade, transitionHip;
+        float transitionLeft, transitionDuration;
         float phase, split, swing, turn, duration;
         int lead;
         ShotType stroke;
@@ -26,9 +30,11 @@ namespace PickleballGame.Gameplay
             return initialized && feet[0].x*sign>edge && feet[1].x*sign>edge &&
                    feet[0].y<.126f && feet[1].y<.126f;
         }
-        bool returnSwing;
-        float returnSide;
+        bool returnSwing, committed;
         bool stepping, compact, overhead, initialized;
+#if UNITY_EDITOR
+        public bool IsSupport(int i)=>!stepping || lead!=i;
+#endif
 
         public static CourtMotion Bind(Transform root, Transform socket)
         {
@@ -36,7 +42,7 @@ namespace PickleballGame.Gameplay
             var bones = new Dictionary<string,Transform>();
             foreach (var bone in root.GetComponentsInChildren<Transform>()) bones[bone.name] = bone;
             string[] names = { "UpperLeg_L","LowerLeg_L","Foot_L","UpperLeg_R","LowerLeg_R","Foot_R",
-                "UpperArm_L","LowerArm_L","Hand_L","UpperArm_R","LowerArm_R","Hand_R","Hips","Chest","Head" };
+                "UpperArm_L","LowerArm_L","Hand_L","UpperArm_R","LowerArm_R","Hand_R","Hips","Chest","Head","Spine","Neck","Shoulder_L","Shoulder_R" };
             var joints = new Transform[names.Length];
             for (int i=0; i<names.Length; i++)
                 if (!bones.TryGetValue(names[i], out joints[i])) return null;
@@ -52,13 +58,35 @@ namespace PickleballGame.Gameplay
             chest = joints[13];
             head = joints[14];
             restHip = hips.localPosition;
+            for(int i=0;i<2;i++)
+                legSpan[i]=Vector3.Distance(joints[3*i].position,joints[3*i+1].position)
+                    +Vector3.Distance(joints[3*i+1].position,joints[3*i+2].position)-.014f;
             bind = System.Array.ConvertAll(joints, t => t.localRotation);
+            // Extra deformation bones keep the inside of the knee/elbow from
+            // collapsing when the forearm or shin folds back on the upper limb.
+            for(int i=0;i<hinges.Length;i++)
+            {
+                Transform upper=joints[3*i], lower=joints[3*i+1];
+                string name=lower.name+"_Bend";
+                var joint=upper.Find(name);
+                if(!joint)
+                {
+                    joint=new GameObject(name).transform;
+                    joint.SetParent(upper,false);
+                    joint.localPosition=lower.localPosition;
+                    joint.localRotation=lower.localRotation;
+                }
+                hinges[i]=joint;
+            }
         }
 
         public void Reset()
         {
-            initialized = stepping = false;
-            lastDrop=capturedWidth=windup=0;
+            initialized = stepping = committed = false;
+            transitionLeft=0;
+            lastDrop=roll=guide=clock=supportDrop=0;
+            side=1;
+            lead=0;
             lean = Vector3.zero;
             swing = split = turn = phase = 0;
             jump=gazePitch=gaitYaw=run=sink=reach=stanceBias=braking=readiness=0;
@@ -83,20 +111,17 @@ namespace PickleballGame.Gameplay
 
         public void Strike(Vector3 point, ShotType shot, bool volley, bool smash, bool returning = false, Technique technique=Technique.None)
         {
+            if(smash || shot==ShotType.Serve) side=1;
+            else if(!committed) side=root.InverseTransformPoint(point).x<-.08f ? -1 : 1;
+            committed=false;
+            transitionLeft=0;
             returnSwing = returning;
             contact = root.InverseTransformPoint(point);
             stroke = shot;
             compact = shot == ShotType.Dink || (volley && !smash);
             overhead = smash;
-            duration = smash ? .46f : shot==ShotType.Dink ? .29f : compact ? .205f :
-                shot==ShotType.Slice ? .36f : shot==ShotType.Serve ? .49f : .425f;
             played=technique;
-            duration=played switch
-            {
-                Technique.Topspin=>.45f, Technique.SpeedUp=>.235f, Technique.Block=>.19f,
-                Technique.ThirdDrop=>.39f, Technique.Reset=>.31f, Technique.ATP=>.405f,
-                Technique.Erne=>.285f, _=>duration
-            };
+            duration=Timing.For(Resolve(shot,technique,volley,smash,returning)).total;
             swing = 1;
         }
 
@@ -104,16 +129,20 @@ namespace PickleballGame.Gameplay
         Vector3 previousVelocity;
         readonly float[] toes = new float[2];
 
+        readonly float[] legSpan=new float[2];
+        readonly Vector3[] ankleGoal=new Vector3[2];
+        readonly Quaternion[] shoePose=new Quaternion[2];
+        static readonly Vector3 Toe=new Vector3(0,-.093f,.191f);
+        float stepYaw, supportDrop;
         Vector3 Rest(int i)
         {
             float s=i==0 ? -1 : 1;
-            float width=Mathf.Lerp(0.276f+0.052f*readiness+capturedWidth,0.132f,run);
-            var local=new Vector3(s*width+reach*0.085f,0.098f,-s*(0.044f+stanceBias*0.082f));
+            float width=Mathf.Lerp(.239f+.055f*readiness,.117f,run);
+            var local=new Vector3(s*width+reach*.052f,.094f,-s*(.022f+stanceBias*.113f));
             return root.TransformPoint(Quaternion.Euler(0,gaitYaw,0)*local);
         }
 
-        // Support foot stays at a court coordinate. Only the free leg tracks a new foothold.
-        void Footwork(float dt, Vector3 velocity)
+        void Footwork(float dt,Vector3 velocity,bool planted)
         {
             float speed=velocity.magnitude;
             Vector3 local=root.InverseTransformDirection(velocity);
@@ -121,38 +150,125 @@ namespace PickleballGame.Gameplay
             float stop=Mathf.Clamp01(Vector3.Dot(previousVelocity-velocity,previousVelocity.normalized)/(dt*21));
             braking=Mathf.Lerp(braking,stop*Mathf.Clamp01(previousVelocity.magnitude/3),ease);
             previousVelocity=velocity;
-            run=Mathf.Lerp(run,Mathf.SmoothStep(0,1,(speed-2.7f)/3.2f),ease);
+            run=Mathf.Lerp(run,Ease((speed-2.8f)/2.7f),ease);
             float heading=Mathf.Atan2(local.x,Mathf.Abs(local.z)+.15f)*Mathf.Rad2Deg;
-            gaitYaw=Mathf.Lerp(gaitYaw,heading*run*.79f,ease);
-            float period=Mathf.Lerp(.208f,.109f,Mathf.Clamp01(speed/6.5f));
+            gaitYaw=Mathf.Lerp(gaitYaw,heading*run*.82f,ease);
+            // Keep short shuffles square to the net. Turn the hips into a crossover
+            // at a run. The outside foot takes the longer braking step.
+            float period=Mathf.Lerp(.169f,.088f,Mathf.Clamp01(speed/5.9f));
             if(!stepping)
             {
                 float left=Vector3.Distance(feet[0],Rest(0)),right=Vector3.Distance(feet[1],Rest(1));
-                if(speed<.12f && Mathf.Max(left,right)<.085f) return;
+                if(speed<.12f && (planted || Mathf.Max(left,right)<.071f)) return;
                 if(speed<.12f) lead=left>right?0:1;
-                else if(Mathf.Max(left,right)<.1f) lead=local.x>0?1:0;
+                else if(Mathf.Max(left,right)<.075f) lead=local.x>0?1:0;
                 from=feet[lead];
+                stepYaw=toes[lead];
                 phase=0;
                 stepping=true;
             }
             phase=Mathf.Min(1,phase+dt/period);
-            to=Rest(lead)+Vector3.ClampMagnitude(velocity*(period*(1.48f-phase)),.43f);
-            float lift=Mathf.Sin(phase*Mathf.PI);
-            float travel=Mathf.SmoothStep(0,1,phase);
-            feet[lead]=Vector3.Lerp(from,to,travel)+Vector3.up*lift*Mathf.Lerp(.045f,.174f,run);
-            toes[lead]=Mathf.LerpAngle(toes[lead],gaitYaw+(lead==0?-8:8)*(1-run),travel);
-            if(phase>=1) {stepping=false; lead=1-lead;}
+            float sign=lead==0?-1:1;
+            float travel=Ease(phase);
+            float anticipation=period*(1.48f-phase)*(1-.62f*braking);
+            Vector3 plant=Rest(lead)+Vector3.ClampMagnitude(velocity*anticipation,.48f);
+            // Stagger the trailing shoe along the court during fast lateral travel.
+            plant+=root.forward*(sign*Mathf.Clamp(local.x/4,-1,1)*.054f*Ease((speed-2.35f)/1.4f));
+            if(sign*local.x>0) plant+=root.right*(sign*.058f*braking);
+            // Keep an open base in a shuffle. Only cross once the hips turn into a run.
+            float clearance=.193f*(1-Ease((speed-2.4f)/1.3f));
+            float gap=sign*Vector3.Dot(plant-feet[1-lead],root.right);
+            if(gap<clearance && clearance>0)
+                plant+=root.right*(sign*(clearance-gap));
+            float stride=Vector3.Distance(from,plant);
+            float height=Mathf.Lerp(.024f,.075f,Mathf.Clamp01(stride))+.075f*run;
+            feet[lead]=Vector3.Lerp(from,plant,travel)+Vector3.up*(Mathf.Sin(phase*Mathf.PI)*height);
+            toes[lead]=Mathf.LerpAngle(stepYaw,gaitYaw+stanceBias*13+sign*(11-9*run),travel);
+            if(phase>=1) { stepping=false; lead=1-lead; }
+        }
+
+        void PlantLegs(float dt,Quaternion baseHip,float cycle,float pushOff,float elevation)
+        {
+            Quaternion frame=root.rotation;
+            float lower=0;
+            for(int i=0;i<2;i++)
+            {
+                float sign=i==0?-1:1;
+                bool free=stepping && lead==i;
+                float push=sign==side ? pushOff*(1-run) : 0;
+                Quaternion neutral=Quaternion.Euler(0,toes[i],0);
+                Quaternion shoe=neutral*Quaternion.Euler(push*16+(free?cycle*run*25:0),-sign*push*16,0);
+                // Rotate around the ball of the foot instead of translating the shoe.
+                Vector3 goal=feet[i]+frame*(neutral*Toe-shoe*Toe)+Vector3.up*elevation;
+                ankleGoal[i]=goal;
+                shoePose[i]=shoe;
+                Vector3 delta=limbs[3*i].position-goal;
+                float available=legSpan[i]*legSpan[i]-delta.x*delta.x-delta.z*delta.z;
+                lower=Mathf.Max(lower,delta.y-Mathf.Sqrt(Mathf.Max(0,available)));
+            }
+            // Flex the legs before a planted foot gets dragged by the hip.
+            supportDrop=Mathf.Max(Mathf.Min(.16f,lower),supportDrop*Mathf.Exp(-13*dt));
+            hips.position-=Vector3.up*supportDrop;
+            for(int i=0;i<2;i++)
+            {
+                int j=i*3;
+                var pole=frame*Quaternion.Euler(0,toes[i],0)*new Vector3(i==0?-.14f:.14f,0,1);
+                Solve(j,ankleGoal[i],pole);
+                limbs[j+2].rotation=frame*shoePose[i]*Quaternion.Inverse(baseHip)*Quaternion.Inverse(frame)*limbs[j+2].rotation;
+            }
+        }
+
+        static float Ease(float t)=>Mathf.SmoothStep(0,1,t);
+
+        static Vector3 Cubic(Vector3 a,Vector3 b,Vector3 c,Vector3 d,float t)
+        {
+            float u=1-t;
+            return u*u*u*a+3*u*u*t*b+3*u*t*t*c+t*t*t*d;
+        }
+
+        // Match the blade velocity at the join. The entry eases out of the unit
+        // turn and the exit slows to a stop above the opposite shoulder.
+        Vector3 DriveArc(Vector3 set,Vector3 hit,Vector3 finish,float forward,float through,bool follow)
+        {
+            Vector3 tangent=new Vector3(-side*2.9f,Mathf.Lerp(4.6f,1.4f,Mathf.InverseLerp(.35f,1.25f,hit.y)),side<0?4.25f:5.5f);
+            if(follow)
+                return Cubic(hit,hit+tangent*(duration*.44f/3),finish,finish,through);
+            Vector3 drop=set+new Vector3((side>0?.073f:.012f)*side,0,.04f);
+            drop.y=Mathf.Max(.25f,hit.y-.17f);
+            float u=forward*forward*(1.5f-.5f*forward);
+            return Cubic(set,drop,hit-tangent*(.175f/4.5f),hit,u);
+        }
+
+        // Find the time at the strike plane, accounting for deceleration at the bounce.
+        float Arrival(PickleballBallController ball, Vector3 velocity)
+        {
+            float speed=Mathf.Max(1,Vector3.Dot(velocity-ball.Velocity,root.forward));
+            float t=(root.InverseTransformPoint(ball.transform.position).z-.55f)/speed;
+            if(t<=0 || t>.65f || ball.BouncesOnCurrentSide>0 || t<=ball.TimeToLanding) return Mathf.Max(0,t);
+            float lo=t, hi=.85f;
+            for(int i=0;i<7;i++)
+            {
+                float mid=(lo+hi)*.5f;
+                if(root.InverseTransformPoint(ball.Predict(mid)-velocity*mid).z>.55f) lo=mid;
+                else hi=mid;
+            }
+            return hi;
         }
 
         public void Pose(float dt, Vector3 velocity, PickleballBallController ball, int index, float charge, bool serve, ShotType held, float serveProgress, bool receiving, Technique preparing=Technique.None)
         {
-            for (int i=0;i<limbs.Length;i++) limbs[i].localRotation = bind[i];
-            hips.localPosition = restHip;
             if (!initialized)
             {
                 feet[0] = Rest(0);
                 feet[1] = Rest(1);
-                wrist = new Vector3(0.14f,1.16f,0.47f);
+                if(velocity.sqrMagnitude>.1f)
+                {
+                    lead=Vector3.Dot(velocity,root.right)>0 ? 1 : 0;
+                    Vector3 stagger=Vector3.ClampMagnitude(velocity*.038f,.127f);
+                    feet[lead]-=stagger;
+                    feet[1-lead]+=stagger;
+                }
+                wrist = new Vector3(.105f,1.16f,.456f);
                 focus = new Vector3(0,1.34f,5);
                 paddleFace = root.rotation;
                 initialized = true;
@@ -163,321 +279,262 @@ namespace PickleballGame.Gameplay
             bool incoming = ball && ball.IsInPlay && ball.LastHitterIndex != index;
             Vector3 aim = incoming ? root.InverseTransformPoint(ball.Predict(Mathf.Min(0.075f,ball.TimeToLanding))) : new Vector3(0,1.3f,5);
             focus = Vector3.Lerp(focus,aim,smooth);
-            // Use the same legal intercept for preparation and impact, including the bounce.
-            bool returning = receiving && incoming && ball.CurrentShot == ShotType.Serve && charge > 0;
-            float eta = returning ? Mathf.Max(0, ball.ReturnETA) : 1;
-            float prepare = returning ? Mathf.SmoothStep(0,1,(.38f-eta)/.22f) : 0;
-            Vector3 intercept = returning ? root.InverseTransformPoint(ball.Predict(eta)) : Vector3.zero;
-            if (returning) returnSide = intercept.x < -.08f ? -1 : 1;
-            float recovery = returnSwing && swing>0 ? Mathf.SmoothStep(0,1,(swing-.45f)/.55f) : 0;
-            float returningWeight = Mathf.Max(prepare,recovery);
-            float prep = incoming ? Mathf.Clamp01((4.2f-aim.z)/3.4f) : 0;
-            float side = (swing > 0 ? contact.x : focus.x) < -0.1f ? -1 : 1;
-            prep = Mathf.Max(prep,prepare);
-            if (prepare>0) side=returnSide;
-            float arc = Mathf.Sin((1-swing)*Mathf.PI);
-            bool soft = held==ShotType.Dink || held==ShotType.Slice;
-            bool block = Mathf.Abs(root.position.z)<3.25f && ball && ball.BouncesOnCurrentSide==0;
-            // Time warp the preparation to ball arrival. Never delay a live return.
+            clock+=dt;
             bool following=swing>0;
-            Technique style=following ? played : incoming && !returning ? preparing : Technique.None;
-            bool absorb=style==Technique.Reset || style==Technique.Block;
-            float closingSpeed=Mathf.Max(1,Vector3.Dot(velocity-ball.Velocity,root.forward));
-            float arrival=(root.InverseTransformPoint(ball.transform.position).z-.57f)/closingSpeed;
-            if(returning) arrival=eta;
-            if(!following && incoming) windup=Mathf.Max(windup,Mathf.Clamp01(1-arrival/.45f));
-            else windup=0;
-            float time=following ? 1-swing : serve ? serveProgress-1 : windup-1;
-            float blend=following ? Mathf.SmoothStep(0,1,swing*2.3f) :
-                serve ? Mathf.SmoothStep(0,1,serveProgress*3.5f) : Mathf.SmoothStep(0,1,windup*2);
-            var sample=captures.Read(following?stroke:serve?ShotType.Serve:held,
-                side<0,following?compact:block,following?overhead:aim.y>1.68f && block,time,blend);
-            float mix=sample.weight;
-            bool capturedServe=sample.depth && (serve || (following && stroke==ShotType.Serve));
-            float service=capturedServe ? mix : 0;
-            float coil=service*Mathf.SmoothStep(0,1,-time*3.5f);
-            capturedWidth=Mathf.Lerp(capturedWidth,sample.stance*mix,smooth);
-            float loadAmount = prep*(soft || block ? .42f : 1);
-            float twist = swing>0 ? -side*arc*(compact?11:overhead?47:38) : side*loadAmount*(19+charge*25);
-            if(style!=Technique.None)
+            bool returning=receiving && incoming && ball.CurrentShot==ShotType.Serve && charge>0;
+            float eta=returning ? Mathf.Max(0,ball.ReturnETA) : incoming ? Arrival(ball,velocity) : 1;
+            // Blend from the previous finish into the next set. Spend at most
+            // two thirds of the remaining flight on this change of direction.
+            if(incoming && following && (swing<.54f || eta<.175f))
             {
-                float rotation=style switch
+                transitionBlade=wrist=root.InverseTransformPoint(paddle.TransformPoint(0,.215f,0));
+                transitionFace=paddleFace=paddle.rotation;
+                transitionHip=hips.localPosition;
+                transitionLeft=transitionDuration=Mathf.Clamp(eta*.66f,.035f,.135f);
+                swing=0;
+                following=false;
+            }
+            float change=transitionLeft>0 ? Ease(1-transitionLeft/transitionDuration) : 1;
+            transitionLeft=Mathf.Max(0,transitionLeft-dt);
+            for(int i=0;i<limbs.Length;i++) limbs[i].localRotation=bind[i];
+            hips.localPosition=restHip;
+            Vector3 hit=following ? contact : serve ? new Vector3(.34f,.81f,.46f) :
+                incoming ? root.InverseTransformPoint(ball.Predict(Mathf.Min(.55f,eta))-velocity*Mathf.Min(.16f,eta)) : wrist;
+            ShotType shot=following ? stroke : serve ? ShotType.Serve : held;
+            Technique style=following ? played : preparing;
+            bool smash=following ? overhead : incoming && hit.y>=1.68f && Mathf.Abs(root.position.z)<=4 &&
+                shot!=ShotType.Dink && style==Technique.None;
+            bool volley=following ? compact : incoming && !returning && ball.BouncesOnCurrentSide==0 && eta<ball.TimeToLanding;
+            if(!incoming) committed=false;
+            if(!following)
+            {
+                if(serve || smash) side=1;
+                else if(incoming && !committed)
                 {
-                    Technique.Topspin=>48, Technique.ATP=>37, Technique.Erne=>26,
-                    Technique.SpeedUp=>19, Technique.ThirdDrop=>23, Technique.Reset=>12, _=>6
-                };
-                twist=side*rotation*(following ? -arc : prep*(1-.8f*windup*windup*windup));
+                    if(hit.x<-.14f || hit.x>-.025f || eta>.4f) side=hit.x<-.08f ? -1 : 1;
+                    committed=eta<=.18f;
+                }
             }
-            if (serve) twist=32*Mathf.Sin(serveProgress*Mathf.PI);
-            if(sample.depth) twist=Mathf.Lerp(twist,sample.yaw,mix*(capturedServe?.90f:.56f));
-            turn = Mathf.Lerp(turn,twist,capturedServe ? 1-Mathf.Exp(-26*dt) : smooth);
-            float hop = -.055f*Mathf.Sin(split*Mathf.PI*2)*Mathf.Sin(split*Mathf.PI);
-            float low = Mathf.Clamp01(1.06f-(swing>0 ? contact.y : focus.y))*Mathf.Max(prep,swing);
-            if(style!=Technique.None)
-            {
-                float crouch=style==Technique.ATP ? .82f : absorb ? .48f : .34f;
-                low=Mathf.Max(low,crouch*(following ? swing*swing : prep));
-            }
-            low=Mathf.Lerp(low,.96f,returningWeight);
-            sink = Mathf.Lerp(sink,low,1-Mathf.Exp(-(low>sink?21:9)*dt));
-            readiness = Mathf.Lerp(readiness,Mathf.Max(prep,Mathf.Max(split,swing)),smooth);
-            float lateral=swing>0 ? contact.x : returning ? intercept.x : aim.x;
-            reach=Mathf.Lerp(reach,Mathf.Clamp(lateral*1.42f,-1,1)*Mathf.Max(prep,swing),smooth);
-            stanceBias=Mathf.Lerp(stanceBias,Mathf.Lerp((swing>0 ? swing : loadAmount)*side,1.55f,service),smooth);
-            Footwork(dt,velocity);
+            Form kind=Resolve(shot,style,volley,smash,following ? returnSwing : returning);
+            var timing=Timing.For(kind);
+            var path=SwingPath.Select(kind,side,hit);
+            bool drive=kind==Form.Drive;
+            bool guided=side<0 && (drive || kind==Form.Topspin || kind==Form.Return);
+            float load=serve ? Ease(serveProgress/.61f) : incoming ?
+                Ease((timing.prepare-eta)/(drive?.31f:timing.prepare-timing.entry)) : 0;
+            float forward=serve ? Mathf.Clamp01((serveProgress-.61f)/.39f) : Mathf.Clamp01(1-eta/timing.entry);
+            float progress=following ? 1-swing : 0;
+            float through=Mathf.Clamp01(progress*timing.total/timing.exit);
+            float releaseAt=drive?.46f:timing.exit/timing.total+.036f;
+            float recover=Ease((progress-releaseAt)/(1-releaseAt));
+            float active=following ? 1-recover : load;
+            float coil=following ? 0 : load*(1-Ease(forward*1.15f));
+            float unwind=Ease(through)*(1-recover);
+            float impact=following ? 1-Ease(through) : Ease(forward);
+            float low=Mathf.InverseLerp(1.03f,.23f,hit.y);
+            float landing=smash && following ? Ease((through-.49f)*2)*(1-recover) : 0;
+            var weightShift=Transfer.For(kind,coil,impact,unwind,active,low,landing);
+            float depth=low*Mathf.Max(active*.77f,impact);
+            var sample=captures.Read(shot,side<0,volley,smash,following ? progress : serve ? serveProgress-1 : -eta/.52f,active);
+            float turnGoal=side*(path.coil*coil-path.unwind*unwind);
+            if(side<0 && !smash) turnGoal-=(guided?24:16)*impact;
+            turn=Mathf.Lerp(turn,turnGoal,1-Mathf.Exp(-28*dt));
+            sink=Mathf.Lerp(sink,depth,1-Mathf.Exp(-(depth>sink?23:10)*dt));
+            readiness=Mathf.Lerp(readiness,Mathf.Max(split,active),smooth);
+            reach=Mathf.Lerp(reach,Mathf.Clamp(hit.x*1.9f,-1,1)*active,smooth);
+            stanceBias=Mathf.Lerp(stanceBias,side*active*weightShift.stagger,smooth);
+            // Avoid starting a repositioning step while anchored at the line
+            // or in midair. A moving player still completes the normal stride.
+            bool anchored=(kind==Form.Erne || smash || kind==Form.Block || kind==Form.Volley) &&
+                (following ? recover<.18f : eta<.205f);
+            Footwork(dt,velocity,anchored);
 
-            float cycle=stepping?Mathf.Sin(phase*Mathf.PI):0;
+            float cycle=stepping ? Mathf.Sin(phase*Mathf.PI) : 0;
             float support=(lead==0?1:-1)*cycle;
-            float bob=.028f*cycle*lean.magnitude+.006f*Mathf.Sin(Time.time*3);
-            float rise=overhead && swing>0 ? swing*swing : 0;
-            if(incoming && charge>0 && !soft && Mathf.Abs(root.position.z)<4 && aim.y>1.64f)
-                rise=Mathf.SmoothStep(0,1,(2.1f-aim.z)/1.55f);
-            jump=Mathf.Lerp(jump,rise,1-Mathf.Exp(-21*dt));
-            float lift=.088f*jump;
-            float shift=lean.x*.052f+reach*.107f+support*.033f*(1-run);
-            float height=hop+bob-sink*.179f-.051f-.039f*readiness-.063f*braking+lift;
-            float drive=lean.z*.063f+arc*.066f+sink*.06f;
-            if(style!=Technique.None)
-            {
-                float weight=following ? arc : -prep*(1-windup*windup);
-                drive+=weight*(absorb ? -.035f : .056f);
-                if(style.Wide()) shift+=reach*.052f;
-                if(style==Technique.Topspin || style==Technique.ThirdDrop)
-                    height+=.042f*weight;
-            }
-            shift+=mix*sample.shift*.58f;
-            shift+=.082f*coil-.042f*(service-coil);
-            height-=.075f*coil;
-            drive+=service*.055f-coil*.108f;
-            height+=mix*sample.height;
-            height-=.035f*returningWeight;
-            drive+=.018f*returningWeight;
-            // Load the outside knee ahead of a low backhand. Keep the planted
-            // feet fixed and unwind through the lift rather than extending the arm.
-            float squat=0;
-            if(style!=Technique.None)
-            {
-                Vector3 lowBall=following ? contact : aim;
-                float approachWeight=following ? Mathf.SmoothStep(0,1,(swing-.36f)/.56f) :
-                    Mathf.SmoothStep(0,1,(.26f-arrival)/.19f);
-                squat=Mathf.InverseLerp(.93f,.42f,lowBall.y)*approachWeight;
-                float cross=Mathf.InverseLerp(.04f,-.28f,lowBall.x);
-                height-=squat*(.065f+.081f*cross);
-                shift-=squat*.062f*cross;
-                drive+=squat*.049f;
-            }
-            hips.position += root.TransformVector(new Vector3(shift,height,drive));
-            float hipTurn=gaitYaw+turn*(.38f+.28f*service);
-            hips.rotation = Quaternion.AngleAxis(hipTurn,root.up)*hips.rotation;
-            float pitch=lean.z*12+sink*25+braking*9+readiness*5-lift*130;
-            pitch-=returningWeight*4;
-            pitch+=squat*11;
-            float bank=-lean.x*12-reach*12;
-            bank=Mathf.Lerp(bank,sample.bank,mix*.55f);
-            if(sample.depth) pitch=Mathf.Lerp(pitch,sample.pitch,mix*.54f);
-            chest.rotation=root.rotation*Quaternion.Euler(pitch,turn+gaitYaw*.34f,bank)
-                *Quaternion.Inverse(root.rotation)*Quaternion.AngleAxis(-hipTurn,root.up)*chest.rotation;
-            float gaze=Mathf.Atan2(focus.x,Mathf.Max(1.25f,focus.z))*Mathf.Rad2Deg;
-            float gazeDown=incoming?Mathf.Atan2(1.34f-focus.y,Mathf.Max(.9f,focus.z))*Mathf.Rad2Deg:0;
-            gazePitch=Mathf.Lerp(gazePitch,Mathf.Clamp(gazeDown,-19,16),smooth);
-            head.rotation=root.rotation*Quaternion.Euler(gazePitch-pitch*.7f,
-                Mathf.Clamp(gaze,-43,43)-turn*.8f-gaitYaw*.25f,-bank*.7f)*Quaternion.Inverse(root.rotation)*head.rotation;
-            for(int i=0;i<2;i++)
-            {
-                float sign=i==0?-1:1;
-                var yaw=Quaternion.AngleAxis(toes[i],Vector3.up);
-                Vector3 pole=root.TransformDirection(yaw*new Vector3(sign*.31f,0,1));
-                float heel=stepping && i==lead ? cycle*run*30 : 0;
-                float push=i==1 ? (service-coil)*.048f : 0;
-                heel+=push*390;
-                Solve(i*3,feet[i]+Vector3.up*(Mathf.Max(0,hop)+lift+push),pole);
-                limbs[i*3+2].rotation=root.rotation*yaw*Quaternion.Euler(heel,0,0)
-                    *Quaternion.Inverse(root.rotation)*Quaternion.AngleAxis(-hipTurn,root.up)*limbs[i*3+2].rotation;
-            }
+            float hop=-.044f*Mathf.Sin(split*Mathf.PI*2)*Mathf.Sin(split*Mathf.PI);
+            float flight=smash ? (following?1-Ease(through*1.45f):Ease((forward-.22f)/.71f)) : 0;
+            jump=Mathf.Lerp(jump,flight,1-Mathf.Exp(-34*dt));
+            float lift=.094f*jump;
+            float shift=lean.x*.047f+reach*.105f+support*.022f*(1-run)
+                +side*(.05f*coil-.065f*unwind)+sample.shift*sample.weight*.12f;
+            float height=hop+lift+.02f*cycle*lean.magnitude+.005f*Mathf.Sin(clock*3)-.037f*impact*low;
+            height-=.048f+.037f*readiness+.044f*braking+.221f*sink+.03f*coil;
+            if(guided) height-=.065f*low*impact;
+            height+=weightShift.rise;
+            shift+=side*weightShift.lateral;
+            float advance=weightShift.advance+lean.z*.057f-.058f*coil+.075f*unwind+.056f*impact;
+            if(returning || (following && returnSwing)) height-=.03f*impact;
+            hips.position+=root.TransformVector(new Vector3(shift,height,advance));
+            if(change<1) hips.localPosition=Vector3.Lerp(transitionHip,hips.localPosition,change);
 
-            Vector3 ready = serve ? new Vector3(0.32f,0.81f,0.38f) : new Vector3(0.12f,1.16f,0.49f);
-            Vector3 load = new Vector3(side*0.49f,Mathf.Clamp(focus.y,0.69f,1.6f),0.32f-charge*0.22f);
-            if (block || soft) load=new Vector3(side*.34f,Mathf.Clamp(focus.y,.58f,1.46f),.44f);
-            if (held==ShotType.Lob) load.y=.63f;
-            if (focus.y>1.72f && !soft && incoming) load=new Vector3(.38f,1.77f,.11f);
-            if(style!=Technique.None)
+            // Distribute torso rotation through the pelvis, lumbar and thoracic joints.
+            float yaw=turn+gaitYaw*.36f;
+            float pelvis=gaitYaw*.78f+turn*.43f-side*impact*8;
+            if(drive)
             {
-                float h=Mathf.Clamp(focus.y,.39f,1.48f);
-                load=style switch
-                {
-                    Technique.Topspin=>new Vector3(side*.56f,Mathf.Max(.31f,h-.33f),.06f),
-                    Technique.Block=>new Vector3(side*.2f,h,.58f),
-                    Technique.Reset=>new Vector3(side*.32f,h-.08f,.43f),
-                    Technique.ThirdDrop=>new Vector3(side*.44f,h-.16f,.23f),
-                    Technique.SpeedUp=>new Vector3(side*.29f,h-.15f,.41f),
-                    Technique.Erne=>new Vector3(side*.31f,h+.09f,.39f),
-                    _=>new Vector3(side*.59f,h-.13f,.14f)
-                };
+                // Start unwinding at the pelvis while the shoulders are still loaded.
+                float opening=following ? 1 : Ease((forward-.04f)*1.6f);
+                pelvis=gaitYaw*.71f+side*(path.coil*.44f*coil-path.unwind*.49f*unwind
+                    -13*opening*(1-through)-11*impact);
+                if(side<0) pelvis-=12*impact;
             }
-            Vector3 goal = Vector3.Lerp(ready,load,prep);
-            if (!serve) goal+=new Vector3(.13f,-.13f,-.18f)*run*(1-prep);
-            if (incoming && charge > 0 && !returning)
+            float pitch=weightShift.pitch+lean.z*9+sink*23+braking*7+readiness*4-jump*13;
+            float bank=side*weightShift.bank-lean.x*8-reach*9;
+            Quaternion frame=root.rotation;
+            Quaternion body=Quaternion.Euler(pitch,yaw,bank);
+            Quaternion waist=Quaternion.Euler(pitch*.53f,Mathf.Lerp(pelvis,yaw,.53f),bank*.5f);
+            Quaternion baseHip=Quaternion.Euler(0,pelvis,0);
+            void Rotate(Transform bone,Quaternion delta)
             {
-                // Start the forward swing before the physics hit, including low returns.
-                float closing = Vector3.Dot(velocity-ball.Velocity, root.forward);
-                float until = (root.InverseTransformPoint(ball.transform.position).z-0.57f)/Mathf.Max(1,closing);
-                if (until < 0.17f && until > -0.08f)
+                bone.rotation=frame*delta*Quaternion.Inverse(frame)*bone.rotation;
+            }
+            Rotate(hips,baseHip);
+            Rotate(limbs[15],waist*Quaternion.Inverse(baseHip));
+            Rotate(chest,body*Quaternion.Inverse(waist));
+            float gaze=Mathf.Atan2(focus.x,Mathf.Max(1.25f,focus.z))*Mathf.Rad2Deg;
+            float down=incoming ? Mathf.Atan2(1.32f-focus.y,Mathf.Max(.9f,focus.z))*Mathf.Rad2Deg : 0;
+            gazePitch=Mathf.Lerp(gazePitch,Mathf.Clamp(down,-20,23),smooth);
+            var look=Quaternion.Euler(gazePitch,Mathf.Clamp(gaze,yaw-59,yaw+59),bank*.18f);
+            var neck=Quaternion.Slerp(body,look,.48f);
+            Rotate(limbs[16],neck*Quaternion.Inverse(body));
+            Rotate(head,look*Quaternion.Inverse(neck));
+
+            PlantLegs(dt,baseHip,cycle,weightShift.push*unwind,Mathf.Max(0,hop)+lift);
+
+            Vector3 ready=new Vector3(.105f,1.16f,.456f);
+            ready+=new Vector3(.23f,-.19f,-.19f+support*.12f)*run;
+            if(serve) ready=new Vector3(.37f,.82f,.45f);
+            Vector3 goal=Vector3.Lerp(ready,path.set,load);
+            if(following || forward>0)
+            {
+                Vector3 arc=drive ? DriveArc(path.set,hit,path.finish,forward,through,following)
+                    : path.Arc(timing,hit,forward,through,following);
+                goal=Vector3.Lerp(arc,ready,recover);
+                if(drive || kind==Form.Topspin || kind==Form.Serve || kind==Form.Lob)
+                    goal+=new Vector3(0,-.17f,.094f)*(4*recover*(1-recover));
+            }
+            float lockWeight=following ? 1-recover : Ease(forward);
+            if(change<1) goal=Vector3.Lerp(transitionBlade,goal,change);
+            wrist=Vector3.Lerp(wrist,goal,Mathf.Lerp(1-Mathf.Exp(-27*dt),1,lockWeight));
+            float setRoll=path.setRoll;
+            float desired=following ? Mathf.Lerp(path.roll,path.finishRoll,Ease(through)) :
+                Mathf.Lerp(setRoll,path.roll,Ease(forward));
+            roll=Mathf.Lerp(roll,Mathf.Lerp(-8,desired,active),Mathf.Lerp(smooth,1,lockWeight));
+            var up=Quaternion.AngleAxis(-roll,Vector3.forward)*Vector3.up;
+            float open=Mathf.Lerp(.12f,path.open,active);
+            float sweep=side*(coil*Mathf.Min(48,path.coil*1.12f)-unwind*Mathf.Min(54,path.unwind*1.4f));
+            if(kind==Form.Smash) sweep*=.53f;
+            if(kind==Form.ATP) sweep-=side*13*impact;
+            if(kind==Form.Topspin)
+            {
+                open-=.17f*unwind;
+                sweep+=side*18*Mathf.Sin(through*Mathf.PI);
+            }
+            if(kind==Form.Reset) open+=.108f*unwind;
+            var face=frame*Quaternion.Euler(0,sweep,0)*Quaternion.LookRotation(new Vector3(0,open,1),up);
+            if(change<1) face=Quaternion.Slerp(transitionFace,face,change);
+            paddleFace=Quaternion.Slerp(paddleFace,face,Mathf.Lerp(1-Mathf.Exp(-25*dt),1,lockWeight));
+
+            // Clavicles follow the reach before the arm chains solve. Keep grip offsets rigid.
+            Rotate(limbs[18],body*Quaternion.Euler(0,-17*impact-12*unwind,smash?24*active:5*unwind)*Quaternion.Inverse(body));
+            Rotate(limbs[17],body*Quaternion.Euler(0,12*active+(guided?20*impact:0),0)*Quaternion.Inverse(body));
+            Quaternion hand=paddleFace*Quaternion.Inverse(paddle.rotation)*limbs[11].rotation;
+            Vector3 grip=Quaternion.Inverse(limbs[11].rotation)*(paddle.TransformPoint(0,.215f,0)-limbs[11].position);
+            Vector3 blade=root.TransformPoint(wrist);
+            Vector3 line=blade-limbs[9].position;
+            float span=Vector3.Distance(limbs[9].position,limbs[10].position)
+                      +Vector3.Distance(limbs[10].position,limbs[11].position)-.006f;
+            float d=line.magnitude,length=grip.magnitude;
+            if(d>.001f && length>.001f)
+            {
+                // Soften extension near full reach: a small wrist adjustment avoids
+                // the abrupt elbow snap of a hard IK distance clamp.
+                float desiredSpan=span;
+                if(drive)
                 {
-                    var strike = root.InverseTransformPoint(ball.Predict(Mathf.Max(0,until)));
-                    goal = Vector3.Lerp(goal,strike,Mathf.SmoothStep(0,1,1-until/0.17f));
+                    float stretch=(line-hand*grip).magnitude;
+                    float extra=Mathf.Max(0,stretch-(span-.085f));
+                    desiredSpan=span-.085f+.085f*(1-Mathf.Exp(-extra/.085f));
+                    desiredSpan=Mathf.Max(desiredSpan,d-length);
+                }
+                float cosine=(d*d+length*length-desiredSpan*desiredSpan)/(2*d*length);
+                float limit=Mathf.Acos(Mathf.Clamp(cosine,-1,1))*Mathf.Rad2Deg;
+                Vector3 axis=hand*grip;
+                float correction=Vector3.Angle(axis,line)-limit;
+                if(correction>0)
+                {
+                    var delta=Quaternion.FromToRotation(axis,line);
+                    float weight=drive?Mathf.Max(impact,.84f*active):Mathf.Max(impact,.56f*active);
+                    hand=Quaternion.RotateTowards(Quaternion.identity,delta,correction*weight)*hand;
                 }
             }
-            if (swing > 0)
+            // A low two-handed drive also has to fit the left shoulder's reach.
+            // Roll the grip toward that shoulder while preserving the blade centre.
+            if(guided && impact>0)
             {
-                Vector3 finish = new Vector3(-side*.34f,1.38f,.44f);
-                if (compact) finish=contact+new Vector3(-side*.13f,.13f,.1f);
-                if (stroke==ShotType.Dink) finish=contact+new Vector3(-side*.09f,.29f,.16f);
-                if (stroke==ShotType.Slice) finish=new Vector3(side*.21f,.68f,.64f);
-                if (stroke==ShotType.Lob || stroke==ShotType.Serve) finish=new Vector3(-.19f,1.59f,.43f);
-                if (overhead) finish=new Vector3(-.28f,.79f,.5f);
-                finish=style switch
+                var offset=grip-Quaternion.Inverse(limbs[11].rotation)*paddle.up*.082f;
+                Vector3 toBlade=blade-frame*Vector3.right*.029f-limbs[6].position;
+                float reachL=Vector3.Distance(limbs[6].position,limbs[7].position)
+                    +Vector3.Distance(limbs[7].position,limbs[8].position)-.006f;
+                Vector3 axis=hand*offset;
+                float cos=(toBlade.sqrMagnitude+axis.sqrMagnitude-reachL*reachL)/
+                    Mathf.Max(.0001f,2*axis.magnitude*toBlade.magnitude);
+                float delta=Vector3.Angle(axis,toBlade)-Mathf.Acos(Mathf.Clamp(cos,-1,1))*Mathf.Rad2Deg;
+                if(delta>0)
                 {
-                    Technique.Topspin=>new Vector3(-side*.39f,Mathf.Clamp(contact.y+.77f,1.36f,1.85f),.36f),
-                    Technique.ThirdDrop=>contact+new Vector3(-side*.14f,.38f,.31f),
-                    Technique.Reset=>contact+new Vector3(-side*.065f,.145f,.065f),
-                    Technique.Block=>contact+new Vector3(-side*.035f,.025f,-.094f),
-                    Technique.SpeedUp=>contact+new Vector3(-side*.24f,.26f,.17f),
-                    Technique.Erne=>contact+new Vector3(-side*.22f,-.24f,.21f),
-                    Technique.ATP=>contact+new Vector3(-side*.32f,.19f,.32f),
-                    _=>finish
-                };
-                goal = Vector3.Lerp(Vector3.Lerp(contact,finish,Mathf.SmoothStep(0,1,(1-swing)*2.55f)),ready,
-                    Mathf.SmoothStep(0,1,1-2*swing));
-            }
-            if(serve)
-            {
-                float loadArc=Mathf.Sin(serveProgress*Mathf.PI);
-                goal=new Vector3(.34f+.25f*loadArc,.81f-.14f*loadArc,.46f-.39f*loadArc);
-            }
-            // Leave the paddle to IK in the immediate contact window.
-            float free=Mathf.SmoothStep(0,1,(Mathf.Abs(time)-.055f)*4.5f);
-            goal=sample.Adapt(goal,sample.right,free*(style==Technique.None?.69f:.14f));
-            if(capturedServe)
-            {
-                // Offsets are grip to paddle centre. Preserve the measured low-to-high arc
-                // but constrain the final approach to the live ball in court space.
-                Vector3 path=sample.right;
-                path.x+=time<0?.19f:-.045f;
-                path.y+=time<0?-.17f:.19f;
-                path.z+=time<0?.035f:-.08f;
-                if(time>0)
-                {
-                    float across=Mathf.SmoothStep(0,1,time*3);
-                    path.z=Mathf.Max(path.z,.53f*across);
-                    path.x-=.085f*across;
-                    path.y=Mathf.Min(path.y,1.43f);
-                }
-                float entry=Mathf.SmoothStep(0,1,(time+1)*4);
-                float lockToBall=1-Mathf.SmoothStep(0,1,Mathf.Abs(time)/.24f);
-                path=Vector3.Lerp(path,new Vector3(.34f,.81f,.46f),lockToBall);
-                goal=Vector3.Lerp(goal,path,entry*service);
-            }
-            // Ease from the backswing to a moving strike point. Retain forward
-            // velocity into follow-through rather than pausing on the contact pose.
-            if (prepare>0)
-            {
-                Vector3 set=new Vector3(side*.46f,.68f,.32f);
-                goal=Vector3.Lerp(goal,set,prepare);
-            }
-            float approach=returning ? Mathf.Clamp01(1-eta/.21f) : 0;
-            if (approach>0)
-            {
-                float u=approach;
-                float ease=u*u*(2-u);
-                Vector3 behind=new Vector3(side*.43f,.5f,.32f);
-                goal=Vector3.Lerp(goal,behind,Mathf.SmoothStep(0,1,u*3));
-                goal=Vector3.Lerp(goal,intercept,ease);
-            }
-            if (recovery>0)
-            {
-                float elapsed=(1-swing)*duration;
-                float liftThrough=Mathf.SmoothStep(0,1,elapsed/.18f);
-                Vector3 finish=new Vector3(-returnSide*.18f,stroke==ShotType.Dink?.85f:1.15f,.68f);
-                goal=Vector3.Lerp(goal,Vector3.Lerp(contact,finish,liftThrough),recovery);
-                goal+=new Vector3(0,.6f,1.4f)*elapsed*Mathf.Exp(-elapsed*17);
-            }
-            float response=capturedServe ? (time==0 ? 260 : 42) : swing>.8f ? 64 : 24;
-            wrist = Vector3.Lerp(wrist,goal,1-Mathf.Exp(-response*dt));
-            wrist = Vector3.Lerp(wrist,goal,Mathf.Max(approach*approach,recovery));
-            if(style!=Technique.None && following)
-                wrist=Vector3.Lerp(wrist,goal,Mathf.SmoothStep(0,1,(swing-.79f)/.21f));
-            // Roll the paddle through the side of the body instead of flipping at waist level.
-            float angle=Mathf.Lerp(137,12,Mathf.InverseLerp(.48f,1.15f,wrist.y));
-            angle+=Mathf.Clamp((Mathf.Abs(wrist.x)-.14f)*65,0,32);
-            float roll=angle*Mathf.Deg2Rad*Mathf.Clamp(wrist.x/.12f,-1,1);
-            if(returningWeight>0)
-            {
-                float down=returnSide*(returning ? 2.84f : Mathf.Lerp(2.84f,.28f,Mathf.SmoothStep(0,1,(1-swing)*2.65f)));
-                roll=Mathf.LerpAngle(roll*Mathf.Rad2Deg,down*Mathf.Rad2Deg,returningWeight)*Mathf.Deg2Rad;
-            }
-            if(capturedServe)
-            {
-                float through=Mathf.SmoothStep(0,1,(time+.025f)*3.4f);
-                roll=Mathf.Lerp(roll,Mathf.Lerp(1.91f,-.65f,through),service);
-            }
-            Vector3 up=new Vector3(Mathf.Sin(roll),Mathf.Cos(roll),.12f);
-            float open = swing>0 ? (stroke==ShotType.Slice ? .42f : stroke==ShotType.Lob ? .58f :
-                overhead ? -.38f : compact ? .25f : -.09f) : .13f;
-            float tilt=style switch
-            {
-                Technique.Topspin=>-.19f, Technique.SpeedUp=>-.14f, Technique.Erne=>-.24f,
-                Technique.Block=>.095f, Technique.Reset=>.29f, Technique.ThirdDrop=>.22f,
-                Technique.ATP=>.055f, _=>open
-            };
-            open=Mathf.Lerp(open,tilt,following ? Mathf.Min(1,swing*3) : prep);
-            Quaternion face = root.rotation * Quaternion.LookRotation(new Vector3(-.16f*wrist.x,open,1),up);
-            paddleFace = Quaternion.Slerp(paddleFace,face,1-Mathf.Exp(-(swing > 0.8f ? 55 : 22)*dt));
-            Quaternion hand = paddleFace * Quaternion.Inverse(paddle.rotation) * limbs[11].rotation;
-            Vector3 grip = Quaternion.Inverse(limbs[11].rotation)*(paddle.TransformPoint(0,0.215f,0)-limbs[11].position);
-            if(style!=Technique.None)
-            {
-                // Keep the blade in reach without stretching the arm. Use only the
-                // minimum extra wrist rotation needed by this shoulder/ball triangle.
-                Vector3 line=root.TransformPoint(wrist)-limbs[9].position;
-                float span=Vector3.Distance(limbs[9].position,limbs[10].position)
-                         +Vector3.Distance(limbs[10].position,limbs[11].position)-.004f;
-                float d=line.magnitude, length=grip.magnitude;
-                if(d>.001f && length>.001f)
-                {
-                    float cosine=(d*d+length*length-span*span)/(2*d*length);
-                    float limit=Mathf.Acos(Mathf.Clamp(cosine,-1,1))*Mathf.Rad2Deg;
-                    Vector3 axis=hand*grip;
-                    float delta=Vector3.Angle(axis,line)-limit;
-                    if(delta>0)
-                    {
-                        float weight=following ? Mathf.SmoothStep(0,1,(swing-.52f)/.4f) : prep;
-                        Quaternion align=Quaternion.FromToRotation(axis,line);
-                        hand=Quaternion.RotateTowards(Quaternion.identity,align,weight*delta)*hand;
-                    }
+                    var candidate=Quaternion.RotateTowards(Quaternion.identity,Quaternion.FromToRotation(axis,toBlade),
+                        Mathf.Min(delta,20)*impact)*hand;
+                    float reserve=span-(line-candidate*grip).magnitude;
+                    hand=Quaternion.Slerp(hand,candidate,Ease(reserve/.035f));
                 }
             }
-            var poleArm=new Vector3(.7f,-1,-.45f);
-            poleArm.x+=Mathf.Clamp(sample.elbow.x,-.5f,.5f)*mix;
-            poleArm.y+=Mathf.Clamp(sample.elbow.y,-.25f,.45f)*mix;
-            Solve(9,root.TransformPoint(wrist)-hand*grip,root.TransformDirection(poleArm));
-            limbs[11].rotation = hand;
-            Vector3 counter=new Vector3(-.225f-.15f*reach-.13f*arc,1.06f-sink*.24f,.4f-arc*.22f);
-            counter+=new Vector3(-.09f,-.12f,support*.195f)*run*(1-prep);
-            if (overhead && swing>0) counter.y-=arc*.24f;
-            if (incoming && focus.y>1.7f) counter.y+=prep*.35f;
-            counter=sample.Adapt(counter,sample.left,.72f);
-            if(capturedServe)
-                counter=Vector3.Lerp(counter,sample.left,service*.87f);
-            if(serve && capturedServe)
-                counter.z=Mathf.Max(counter.z,.32f*Mathf.SmoothStep(0,1,serveProgress*3));
-            if(serve && !capturedServe) counter=Vector3.Lerp(new Vector3(.075f,1.02f,.42f),counter,Mathf.SmoothStep(0,1,(serveProgress-.56f)*2.3f));
-            if(returningWeight>0)
-                counter=Vector3.Lerp(counter,new Vector3(-.34f,.89f,.47f),returningWeight);
-            Vector3 guiding=limbs[11].position+root.TransformVector(new Vector3(-.048f,.064f,.01f));
-            float twoHands=Mathf.SmoothStep(0,1,(-lateral-.1f)*3)*Mathf.Max(prep,swing);
-            twoHands*=1-returningWeight*.7f;
-            Solve(6,Vector3.Lerp(root.TransformPoint(counter),guiding,twoHands),
-                root.TransformDirection(-.8f,-1,-.35f));
+            Vector3 elbow=new Vector3(.88f,-.82f,-.53f);
+            if(smash) elbow=Vector3.Lerp(elbow,new Vector3(1,.15f,-.83f),coil+impact);
+            if(kind==Form.Slice) elbow=Vector3.Lerp(elbow,new Vector3(1,-.4f,-.72f),coil);
+            if(kind==Form.Block || kind==Form.Reset) elbow.x-=.41f*active;
+            elbow+=Vector3.ClampMagnitude(sample.elbow,.28f)*sample.weight*.4f;
+            Vector3 gripGoal=blade-hand*grip;
+            if(drive)
+            {
+                // Keep some bend during takeback and through the drop. Release
+                // the reserve gradually only when a distant ball requires it.
+                Vector3 arm=gripGoal-limbs[9].position;
+                float demand=Ease((new Vector2(hit.x,hit.z).magnitude-.73f)/.18f);
+                float strength=following ? 1-Ease(through*2) : Ease(forward);
+                float reserve=Mathf.Lerp(.425f,.47f,low);
+                float radius=Mathf.Lerp(.465f,Mathf.Lerp(reserve,span+.004f,demand),strength);
+                float margin=.038f;
+                float excess=Mathf.Max(0,arm.magnitude-radius+margin);
+                float soft=radius-margin*Mathf.Exp(-excess/margin);
+                float meet=following ? 1-Ease(through*4) : Ease((forward-.89f)/.11f);
+                float max=Mathf.Lerp(soft,span+.004f,meet);
+                gripGoal=limbs[9].position+Vector3.ClampMagnitude(arm,max);
+            }
+            Solve(9,gripGoal,frame*elbow);
+            limbs[11].rotation=hand;
+
+            Vector3 balance=new Vector3(-.19f,1.065f,.46f);
+            balance+=new Vector3(-.065f,-.19f,-.22f-support*.21f)*run*(1-active);
+            Vector3 counter=new Vector3(-.44f,.97f-.15f*sink,.42f);
+            if(side<0) counter=Vector3.Lerp(counter,new Vector3(-.26f,.89f,.5f),unwind);
+            if(side>0) counter=Vector3.Lerp(counter,new Vector3(-.07f,1.14f,.54f),coil);
+            if(drive && side>0) counter=Vector3.Lerp(counter,new Vector3(-.32f,1.02f,.31f),unwind);
+            counter=FreeHand(kind,counter,side,coil,impact,unwind);
+            // Clear the handle on a one-handed backhand. Keep the spare hand
+            // below and outside the strike line as the paddle passes the chest.
+            if(side<0 && !guided && !smash)
+            {
+                counter.x-=.092f*impact;
+                counter.z-=.156f*impact;
+                counter.y-=.082f*impact;
+            }
+            balance=Vector3.Lerp(balance,counter,active);
+            if(serve) balance=Vector3.Lerp(new Vector3(.075f,1.02f,.42f),counter,Ease((serveProgress-.56f)/.44f));
+            bool twoHands=guided;
+            guide=Mathf.Lerp(guide,twoHands ? active*(1-Ease((through-.45f)/.55f)) : 0,1-Mathf.Exp(-27*dt));
+            Vector3 supportHand=limbs[11].position+paddle.up*.082f-frame*Vector3.right*.029f;
+            Solve(6,Vector3.Lerp(root.TransformPoint(balance),supportHand,guide),frame*new Vector3(-.83f,-1,-.44f));
+
             swing = Mathf.Max(0,swing-dt/Mathf.Max(duration,0.1f));
             split = Mathf.Max(0,split-dt/0.24f);
         }
@@ -490,12 +547,15 @@ namespace PickleballGame.Gameplay
             float u=Vector3.Distance(a.position,b.position), v=Vector3.Distance(b.position,c.position);
             Vector3 dir = target-a.position;
             float d = Mathf.Clamp(dir.magnitude,Mathf.Abs(u-v)+0.005f,u+v-0.002f);
-            dir.Normalize();
+            dir=dir.sqrMagnitude<1e-8f ? root.forward : dir.normalized;
+            Vector3 bend=Vector3.ProjectOnPlane(pole,dir);
+            if(bend.sqrMagnitude<.0001f) bend=Vector3.ProjectOnPlane(root.right,dir);
             float x = (u*u-v*v+d*d)/(2*d);
-            Vector3 elbow = dir*x+Vector3.ProjectOnPlane(pole,dir).normalized*Mathf.Sqrt(Mathf.Max(0,u*u-x*x));
+            Vector3 elbow = dir*x+bend.normalized*Mathf.Sqrt(Mathf.Max(0,u*u-x*x));
             a.rotation = Quaternion.FromToRotation(b.position-a.position,elbow)*a.rotation;
             b.rotation = Quaternion.FromToRotation(c.position-b.position,dir*d-elbow)*b.rotation;
-            c.rotation = orientation;
+            hinges[i/3].localRotation=Quaternion.Slerp(bind[i+1],b.localRotation,.5f);
+            if(i!=6) c.rotation = orientation;
         }
     }
 }
